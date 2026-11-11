@@ -29,14 +29,23 @@ find_package(VulkanMemoryAllocator REQUIRED)
 # Vulkan-Hpp's module interfaces ship alongside the Conan vulkan-headers
 find_path(Vulkan_INCLUDE_DIR NAMES vulkan/vulkan.cppm REQUIRED)
 
-# Slang only ships with the Vulkan SDK, which provides no CMake config
-if(NOT DEFINED ENV{VULKAN_SDK})
-	message(FATAL_ERROR "VULKAN_SDK is not set; install the Vulkan SDK (see tool/porringer/porringer.json)")
-endif()
+# Slang comes from a Slang release when one is on the package search path, for example through
+# SLANG_ROOT. Its package also locates slangc. Otherwise Slang comes from the Vulkan SDK, which
+# ships it without a CMake config
+find_package(slang CONFIG QUIET)
 
-cmake_path(SET VULKAN_SDK_ROOT NORMALIZE "$ENV{VULKAN_SDK}")
+if(TARGET slang::slang)
+	message(STATUS "Found Slang: ${slang_DIR}")
+else()
+	if(NOT DEFINED ENV{VULKAN_SDK})
+		message(FATAL_ERROR
+			"Slang not found. Install the Vulkan SDK (see tool/porringer/porringer.json), "
+			"or set SLANG_ROOT to an unpacked Slang release."
+		)
+	endif()
 
-if(NOT TARGET slang::slang)
+	cmake_path(SET VULKAN_SDK_ROOT NORMALIZE "$ENV{VULKAN_SDK}")
+
 	find_path(SLANG_INCLUDE_DIR
 		NAMES slang.h
 		PATHS "${VULKAN_SDK_ROOT}/Include/slang"

@@ -4,7 +4,7 @@
 # Reflection is handled at runtime via SlangReflection in slang_reflection.ixx
 # which uses Slang's actual reflection API for accurate type information.
 
-# Find slangc compiler from Vulkan SDK
+# Find the slangc compiler. A Slang package has already set SLANGC_EXECUTABLE; otherwise look in the Vulkan SDK
 function(find_slang_compiler)
     if(NOT SLANGC_EXECUTABLE)
         if(DEFINED ENV{VULKAN_SDK})
