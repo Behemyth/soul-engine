@@ -58,18 +58,37 @@ int main()
 
 - **Vulkan 1.3+** with mesh shader extension
 - **MSVC 19.40+** (Visual Studio 2022 17.10+) for C++23 modules
-- **CMake 4.0+**
+- **Python 3.15+** and **PDM** for project tooling
+- **CMake 4.5.0-rc1+** and **Ninja**
 - **Conan 2.x** for dependency management
 
 ## Building
 
+Install the native tooling:
+
 ```bash
-# Install dependencies
-conan install . --build=missing
-
-# Configure
-cmake --preset windows-ninja-msvc
-
-# Build
-cmake --build --preset windows-ninja-msvc
+pdm install -G native
 ```
+
+Export the recipes pinned in [`tool/first-party.toml`](../tool/first-party.toml)
+into the active Conan cache. The native CI workflow uses the shared export
+script. To use the same validated revision locally:
+
+```bash
+git clone https://github.com/Behemyth/.github.git ../synodic-native-workflow
+git -C ../synodic-native-workflow checkout --detach 05b17477cc4e549e228a8b432343ce5a646cebb2
+pdm run python -B ../synodic-native-workflow/.github/scripts/first_party.py export --pins tool/first-party.toml --checkouts build/first-party-checkouts --output build/first-party-evidence
+```
+
+With the matching compiler environment active, prepare dependencies and run a
+workflow:
+
+```bash
+pdm run prepare
+pdm run cmake --workflow --preset development
+```
+
+The `development`, `debug`, and `release` workflows each configure, build, and
+test one configuration. On Windows or Linux ARM64, use `arm64-development`,
+`arm64-debug`, or `arm64-release` after preparing that identity. Run
+`pdm run cmake --list-presets=all` to list the available presets.
