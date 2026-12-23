@@ -161,7 +161,7 @@ public:
 		cmd.height = static_cast<float>(bounds.size.y);
 		cmd.color = color;
 		cmd.params.text.textOffset = static_cast<std::uint32_t>(textBuffer_.size());
-		cmd.params.text.textLength = static_cast<std::uint16_t>(std::min(text.size(), size_t{65535}));
+		cmd.params.text.textLength = static_cast<std::uint16_t>(std::min(text.size(), std::size_t{65535}));
 		cmd.params.text.fontSize = fontSize;
 		
 		textBuffer_.append(text);

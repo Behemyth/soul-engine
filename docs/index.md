@@ -76,7 +76,7 @@ script. To use the same validated revision locally:
 
 ```bash
 git clone https://github.com/Behemyth/.github.git ../synodic-native-workflow
-git -C ../synodic-native-workflow checkout --detach 05b17477cc4e549e228a8b432343ce5a646cebb2
+git -C ../synodic-native-workflow checkout --detach ecb3dbbec1d0a1d46725b9fb2b13933074f4712d
 pdm run python -B ../synodic-native-workflow/.github/scripts/first_party.py export --pins tool/first-party.toml --checkouts build/first-party-checkouts --output build/first-party-evidence
 ```
 

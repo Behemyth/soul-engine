@@ -13,4 +13,4 @@ target_sources(soul-engine
 			compute_module.ixx
 )
 
-add_subdirectory(Modules)
+add_subdirectory(modules)

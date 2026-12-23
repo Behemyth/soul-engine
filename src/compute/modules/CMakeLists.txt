@@ -5,23 +5,23 @@ cmake_minimum_required(VERSION 4.5 FATAL_ERROR)
 
 if(BUILD_CPU_COMPUTE)
 
-    add_subdirectory("CPU")
+    add_subdirectory("cpu")
 
 endif()
 
 # Mock backend for testing
-add_subdirectory("Mock")
+add_subdirectory("mock")
 
 if(BUILD_CUDA_COMPUTE)
 
-    add_subdirectory("CUDA")
+    add_subdirectory("cuda")
 
 endif()
 
 
 if(BUILD_OPENCL_COMPUTE)
 
-    add_subdirectory("OpenCL")
+    add_subdirectory("opencl")
 
 endif()
 

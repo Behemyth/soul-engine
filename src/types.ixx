@@ -6,8 +6,8 @@ import std;
 export template<typename T>
 class TypeID {
 public:
-	static size_t GetTypeID() {
-		static size_t id = reinterpret_cast<size_t>(&id);
+	static std::size_t GetTypeID() {
+		static std::size_t id = reinterpret_cast<std::size_t>(&id);
 		return id;
 	}
 
@@ -36,31 +36,31 @@ private:
 	std::vector<std::function<void(T)>> callbacks;
 };
 
-export template<typename T>
+template<typename T>
 Property<T>::Property(const T& value) {
 	data = value;
 }
 
-export template<typename T>
+template<typename T>
 Property<T>& Property<T>::operator=(const T& value) {
 	data = value;
 	Update();
 	return *this;
 }
 
-export template<typename T>
+template<typename T>
 void Property<T>::Update() {
 	for (const auto& callback : callbacks) {
 		callback(data);
 	}
 }
 
-export template<typename T>
+template<typename T>
 Property<T>::operator T() const {
 	return data;
 }
 
-export template<typename T>
+template<typename T>
 void Property<T>::AddCallback(const std::function<void(T)>& fn) {
 	callbacks.push_back(fn);
 }
