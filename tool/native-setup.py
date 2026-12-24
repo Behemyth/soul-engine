@@ -11,6 +11,7 @@ directory to the search path so that tests on Windows load ``slang.dll``.
 import hashlib
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -70,6 +71,9 @@ def main() -> None:
     identity = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('NATIVE_IDENTITY', '')
     if not identity:
         raise SystemExit('Pass a build identity, or set NATIVE_IDENTITY.')
+
+    if identity == 'windows-arm64-msvc':
+        subprocess.run([sys.executable, str(Path(__file__).with_name('arm64-vulkan-probe.py'))], check=True)
 
     root = install(identity, Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()) / 'soul-engine-host')
     binaries = root / 'bin'
