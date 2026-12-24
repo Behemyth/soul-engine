@@ -277,7 +277,7 @@ void EntityRegistry::RemoveComponent() {
 }
 
 template<typename Comp>
-void EntityRegistry::RemoveComponent(Entity entity) {
+void EntityRegistry::RemoveComponent(Entity) {
 	throw std::runtime_error("EntityRegistry::RemoveComponent not yet implemented");
 }
 
