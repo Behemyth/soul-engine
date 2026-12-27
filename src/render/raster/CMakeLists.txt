@@ -5,6 +5,7 @@ target_sources(soul-engine
     PUBLIC
 		FILE_SET CXX_MODULES FILES	
 			types.ixx
+			target.ixx
 			resource.ixx
 			gpu_pointer.ixx
 			frame_allocator.ixx

@@ -6,6 +6,7 @@ import synodic.periapsis;
 import synodic.soul.core;
 
 export import :types;
+export import :target;
 export import :resource;
 export import :gpu_pointer;
 export import :frame_allocator;

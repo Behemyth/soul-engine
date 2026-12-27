@@ -57,6 +57,10 @@ export namespace synodic::soul::gltf
 			}
 
 			const auto fileSize = file.tellg();
+			if (fileSize < 0)
+			{
+				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::FileReadError));
+			}
 			file.seekg(0, std::ios::beg);
 
 			std::vector<std::byte> fileData(static_cast<std::size_t>(fileSize));
@@ -84,7 +88,8 @@ export namespace synodic::soul::gltf
 			}
 
 			// Check for GLB magic number
-			const std::uint32_t magic = *reinterpret_cast<const std::uint32_t*>(data.data());
+			std::uint32_t magic;
+			std::memcpy(&magic, data.data(), sizeof(magic));
 			if (magic == GLBMagic)
 			{
 				return LoadGLB(data, options);
@@ -106,7 +111,8 @@ export namespace synodic::soul::gltf
 			}
 
 			// Parse header
-			const auto& header = *reinterpret_cast<const GLBHeader*>(data.data());
+			GLBHeader header;
+			std::memcpy(&header, data.data(), sizeof(header));
 			if (header.magic != GLBMagic)
 			{
 				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidGLBHeader));
@@ -115,7 +121,7 @@ export namespace synodic::soul::gltf
 			{
 				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::UnsupportedVersion));
 			}
-			if (header.length > data.size())
+			if (header.length < sizeof(GLBHeader) || header.length > data.size())
 			{
 				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidGLBHeader));
 			}
@@ -125,12 +131,13 @@ export namespace synodic::soul::gltf
 			std::span<const std::byte> binChunk;
 
 			std::size_t offset = sizeof(GLBHeader);
-			while (offset + sizeof(GLBChunkHeader) <= data.size())
+			while (offset <= header.length && header.length - offset >= sizeof(GLBChunkHeader))
 			{
-				const auto& chunkHeader = *reinterpret_cast<const GLBChunkHeader*>(data.data() + offset);
+				GLBChunkHeader chunkHeader;
+				std::memcpy(&chunkHeader, data.data() + offset, sizeof(chunkHeader));
 				offset += sizeof(GLBChunkHeader);
 
-				if (offset + chunkHeader.chunkLength > data.size())
+				if (chunkHeader.chunkLength > header.length - offset)
 				{
 					return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidGLBChunk));
 				}
@@ -147,6 +154,11 @@ export namespace synodic::soul::gltf
 				}
 
 				offset += chunkHeader.chunkLength;
+			}
+
+			if (offset != header.length)
+			{
+				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidGLBChunk));
 			}
 
 			if (jsonChunk.empty())
@@ -355,6 +367,14 @@ export namespace synodic::soul::gltf
 
 			const auto& posAccessor = (*doc.accessors)[posAccessorIndex];
 			const std::size_t vertexCount = posAccessor.count;
+			if (vertexCount == 0 || vertexCount > std::numeric_limits<std::uint32_t>::max())
+			{
+				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidVertexData));
+			}
+			if (auto error = ValidateFloatAttribute(doc, bufferData, posAccessorIndex, 3, vertexCount))
+			{
+				return std::unexpected(*error);
+			}
 
 			// Set up PBR layout and allocate interleaved vertex buffer
 			result.data.layout = PBRVertexLayout();
@@ -437,6 +457,12 @@ export namespace synodic::soul::gltf
 				}
 			}
 
+			if (result.data.indices.size() % 3 != 0 ||
+				std::ranges::any_of(result.data.indices, [vertexCount](Index index) { return index >= vertexCount; }))
+			{
+				return std::unexpected(mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidIndexData));
+			}
+
 			// Generate normals if missing and requested
 			if (!hasNormals && options.generateNormals)
 			{
@@ -449,10 +475,58 @@ export namespace synodic::soul::gltf
 				result.data.ComputeTangents();
 			}
 
+			// Convert glTF's counterclockwise faces to the renderer's clockwise convention.
+			for (std::size_t i = 0; i < result.data.indices.size(); i += 3)
+			{
+				std::swap(result.data.indices[i + 1], result.data.indices[i + 2]);
+			}
+
 			// Compute bounds
 			result.bounds = ComputeAABB(result.data);
 
 			return result;
+		}
+
+		[[nodiscard]] std::optional<std::error_code> ValidateRange(
+			const Document& doc,
+			const std::vector<std::vector<std::byte>>& bufferData,
+			const Accessor& accessor,
+			std::size_t elementSize,
+			std::size_t stride) const
+		{
+			if (!doc.bufferViews || accessor.bufferView >= doc.bufferViews->size())
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidBufferView);
+			const auto& view = (*doc.bufferViews)[accessor.bufferView];
+			if (view.buffer >= bufferData.size())
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::OutOfBounds);
+			const auto& buffer = bufferData[view.buffer];
+			if (view.byteOffset > buffer.size() || view.byteLength > buffer.size() - view.byteOffset ||
+				accessor.byteOffset > view.byteLength || stride < elementSize)
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::OutOfBounds);
+			const auto available = view.byteLength - accessor.byteOffset;
+			if (accessor.count && (elementSize > available || accessor.count - 1 > (available - elementSize) / stride))
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::OutOfBounds);
+			return std::nullopt;
+		}
+
+		[[nodiscard]] std::optional<std::error_code> ValidateFloatAttribute(
+			const Document& doc,
+			const std::vector<std::vector<std::byte>>& bufferData,
+			std::size_t accessorIndex,
+			std::size_t componentCount,
+			std::size_t vertexCount) const
+		{
+			if (!doc.accessors || accessorIndex >= doc.accessors->size())
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidAccessor);
+			const auto& accessor = (*doc.accessors)[accessorIndex];
+			if (accessor.count != vertexCount || accessor.componentType != ComponentType::Float ||
+				accessor.type != std::format("VEC{}", componentCount))
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidAccessor);
+			if (!doc.bufferViews || accessor.bufferView >= doc.bufferViews->size())
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidBufferView);
+			const auto& view = (*doc.bufferViews)[accessor.bufferView];
+			const auto elementSize = componentCount * sizeof(float);
+			return ValidateRange(doc, bufferData, accessor, elementSize, view.byteStride.value_or(elementSize));
 		}
 
 		// Read float attribute data directly into interleaved vertex buffer
@@ -466,33 +540,14 @@ export namespace synodic::soul::gltf
 			std::size_t destStride,      // Floats per vertex
 			float scale)
 		{
-			if (!doc.accessors || accessorIndex >= doc.accessors->size())
-			{
-				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidAccessor);
-			}
-
+			if (auto error = ValidateFloatAttribute(doc, bufferData, accessorIndex, componentCount,
+					vertexData.size() / destStride))
+				return error;
 			const auto& accessor = (*doc.accessors)[accessorIndex];
-
-			if (!doc.bufferViews || accessor.bufferView >= doc.bufferViews->size())
-			{
-				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidBufferView);
-			}
-
 			const auto& bufferView = (*doc.bufferViews)[accessor.bufferView];
-
-			if (bufferView.buffer >= bufferData.size())
-			{
-				return mesh::MakeErrorCode(mesh::MeshErrorCode::OutOfBounds);
-			}
-
 			const auto& buffer = bufferData[bufferView.buffer];
 			const std::size_t srcByteOffset = bufferView.byteOffset + accessor.byteOffset;
 			const std::size_t srcByteStride = bufferView.byteStride.value_or(componentCount * sizeof(float));
-
-			if (srcByteOffset + accessor.count * srcByteStride > buffer.size())
-			{
-				return mesh::MakeErrorCode(mesh::MeshErrorCode::OutOfBounds);
-			}
 
 			// Read data directly into interleaved buffer
 			const std::byte* srcPtr = buffer.data() + srcByteOffset;
@@ -510,7 +565,8 @@ export namespace synodic::soul::gltf
 					}
 				}
 
-				srcPtr += srcByteStride;
+				if (i + 1 < accessor.count)
+					srcPtr += srcByteStride;
 			}
 
 			return std::nullopt;
@@ -544,41 +600,42 @@ export namespace synodic::soul::gltf
 
 			const auto& buffer = bufferData[bufferView.buffer];
 			const std::size_t byteOffset = bufferView.byteOffset + accessor.byteOffset;
-
-			indices.resize(accessor.count);
-
-			const std::byte* ptr = buffer.data() + byteOffset;
-
+			std::size_t elementSize;
 			switch (accessor.componentType)
 			{
-				case ComponentType::UnsignedByte:
-					for (std::size_t i = 0; i < accessor.count; ++i)
-					{
-						indices[i] = static_cast<Index>(*reinterpret_cast<const std::uint8_t*>(ptr));
-						ptr += sizeof(std::uint8_t);
-					}
-					break;
-
-				case ComponentType::UnsignedShort:
-					for (std::size_t i = 0; i < accessor.count; ++i)
-					{
-						indices[i] = static_cast<Index>(*reinterpret_cast<const std::uint16_t*>(ptr));
-						ptr += sizeof(std::uint16_t);
-					}
-					break;
-
-				case ComponentType::UnsignedInt:
-					for (std::size_t i = 0; i < accessor.count; ++i)
-					{
-						indices[i] = *reinterpret_cast<const std::uint32_t*>(ptr);
-						ptr += sizeof(std::uint32_t);
-					}
-					break;
-
-				default:
-					return mesh::MakeErrorCode(mesh::MeshErrorCode::UnsupportedComponentType);
+				case ComponentType::UnsignedByte: elementSize = sizeof(std::uint8_t); break;
+				case ComponentType::UnsignedShort: elementSize = sizeof(std::uint16_t); break;
+				case ComponentType::UnsignedInt: elementSize = sizeof(std::uint32_t); break;
+				default: return mesh::MakeErrorCode(mesh::MeshErrorCode::UnsupportedComponentType);
 			}
-
+			if (accessor.type != "SCALAR")
+				return mesh::MakeErrorCode(mesh::MeshErrorCode::InvalidAccessor);
+			const auto stride = bufferView.byteStride.value_or(elementSize);
+			if (auto error = ValidateRange(doc, bufferData, accessor, elementSize, stride))
+				return error;
+			indices.resize(accessor.count);
+			const std::byte* ptr = buffer.data() + byteOffset;
+			for (std::size_t i = 0; i < indices.size(); ++i)
+			{
+				std::uint32_t value = 0;
+				if (elementSize == sizeof(std::uint8_t))
+				{
+					std::uint8_t item;
+					std::memcpy(&item, ptr, sizeof(item));
+					value = item;
+				}
+				else if (elementSize == sizeof(std::uint16_t))
+				{
+					std::uint16_t item;
+					std::memcpy(&item, ptr, sizeof(item));
+					value = item;
+				}
+				else
+					std::memcpy(&value, ptr, sizeof(value));
+				indices[i] = static_cast<Index>(value);
+				if (i + 1 < indices.size())
+					ptr += stride;
+			}
 			return std::nullopt;
 		}
 

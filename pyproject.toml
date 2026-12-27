@@ -32,6 +32,7 @@ dependencies = [
 	'periapsis>=0.0.0.dev1',
 	'cppaste>=0.0.0.dev1',
 	'portability>=0.0.0.dev1',
+	'honesty>=0.0.0.dev1',
 	'sdl>=3.2.20',
 	'vulkan-memory-allocator==3.3.0',
 	'glaze>=6.0.1',
@@ -42,7 +43,7 @@ dependencies = [
 ]
 
 [tool.cppython.dependency-groups]
-test = ['honesty>=0.0.0.dev1']
+test = []
 
 [tool.cppython.generators.cmake]
 minimum-version = "4.5.0rc1"
@@ -51,6 +52,11 @@ minimum-version = "4.5.0rc1"
 remotes = []
 skip_upload = true
 settings = { "compiler.cppstd" = "23" }
+
+[tool.cppython.providers.conan.requirement-traits]
+vulkan-headers = { transitive_headers = true }
+vulkan-memory-allocator = { transitive_headers = true }
+glaze = { transitive_headers = true }
 
 [tool.pytest.ini_options]
 log_cli = true

@@ -9,6 +9,7 @@ target_sources(soul-engine
 			meshlet.ixx
 			primitives.ixx
 			upload.ixx
+			preview.ixx
 			module.ixx
 	PRIVATE
 		meshlet.cpp

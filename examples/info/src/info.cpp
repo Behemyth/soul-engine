@@ -1,4 +1,6 @@
 import std;
+import synodic.honesty.runtime;
+import synodic.periapsis;
 import synodic.soul.core;
 import synodic.soul.engine;
 import synodic.soul.scheduler;
@@ -75,13 +77,69 @@ private:
 
 std::int32_t main(std::int32_t, char*[])
 {
-	const synodic::soul::Parameters appParams;
-	MockInputBackend inputBackend;
-	MockWindowBackend windowBackend;
-	MockRasterBackend rasterBackend;
-	Info app(appParams, std::move(inputBackend), std::move(windowBackend), std::move(rasterBackend));
+	auto sink = std::make_shared<honesty::log::OStream<std::mutex>>(std::clog);
+	auto receiver = std::make_shared<honesty::instrumentation::LogReceiver>(sink);
+	auto backend = std::make_shared<honesty::instrumentation::Backend>(receiver);
+	honesty::instrumentation::SharedInstrumentationBinding binding(backend);
+	auto service = std::make_shared<honesty::instrumentation::InstrumentationService<
+		cppaste::OwnedDirectService<honesty::instrumentation::Backend>>>(cppaste::OwnedDirectService(backend));
+	peri::instrumentation::Writer writer(service);
+	peri::instrumentation::SetDefault([binding] { return honesty::instrumentation::MakeDefault(binding); });
 
-	app.Run();
+	int result = 0;
+	try
+	{
+		auto logger = honesty::log::RootLogger().CreateLogger("soul.info");
+		logger.SetSink(sink.get());
+		logger.Info("Starting Soul Engine info\n");
+		writer.Marker([]
+		{
+			return peri::instrumentation::Event{.name = "soul.info.starting"};
+		});
+		writer.Counter([]
+		{
+			return peri::instrumentation::Event{.name = "soul.info.starts", .value = 1, .unit = "count"};
+		});
+		auto scope = writer.Scope([]
+		{
+			return peri::instrumentation::Event{.name = "soul.info.run"};
+		});
+		peri::ThreadLocal<int> foundationValue;
+		(void)foundationValue.Get();
 
-	return 0;
+		const synodic::soul::Parameters appParams;
+		MockInputBackend inputBackend;
+		MockWindowBackend windowBackend;
+		MockRasterBackend rasterBackend;
+		Info app(appParams, std::move(inputBackend), std::move(windowBackend), std::move(rasterBackend));
+		{
+			auto child = writer.Scope([&]
+			{
+				return peri::instrumentation::Event{.name = "soul.info.app", .parent_scope = scope.Token()};
+			});
+			writer.Log([&]
+			{
+				return peri::instrumentation::Event{
+					.name = "soul.info.ready", .message = "Running info", .parent_scope = child.Token()};
+			});
+			app.Run();
+		}
+	}
+	catch (const std::exception& error)
+	{
+		std::cerr << "Soul Engine info failed: " << error.what() << '\n';
+		result = 1;
+	}
+
+	peri::instrumentation::SetDefault([] { return std::shared_ptr<const peri::instrumentation::NativeHandle>{}; });
+	try
+	{
+		service->Shutdown();
+	}
+	catch (const std::exception& error)
+	{
+		std::cerr << "Instrumentation shutdown failed: " << error.what() << '\n';
+		result = 1;
+	}
+	return result;
 }

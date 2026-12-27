@@ -20,6 +20,7 @@ export import :pipeline_layout;
 export import :pipeline_cache;
 export import :pipeline;
 export import :surface;
+export import :native_window;
 export import :swapchain;
 export import :frame;
 export import :backend;  // VulkanRasterBackend class

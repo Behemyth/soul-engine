@@ -62,7 +62,7 @@ export namespace synodic::soul::gltf
 	{
 		std::size_t bufferView = 0;       // Index into bufferViews (optional for sparse)
 		std::size_t byteOffset = 0;       // Default: 0
-		ComponentType componentType;      // Required
+		ComponentType componentType{};    // Required
 		bool normalized = false;          // Default: false
 		std::size_t count = 0;            // Required: number of elements
 		std::string type;                 // Required: "SCALAR", "VEC2", "VEC3", "VEC4", "MAT2", "MAT3", "MAT4"

@@ -86,8 +86,12 @@ vk::SurfaceFormatKHR VulkanSurface::UpdateFormat(const VulkanDevice<SchedulerTyp
 	const auto formats =
 		physicalDevice.getSurfaceFormats2KHR(surfaceInfo);
 
+	if (formats.empty()) {
+		throw std::runtime_error("Vulkan surface has no supported formats");
+	}
+
 	// TODO: pick formats better
-	if (!formats.empty() && formats.front().surfaceFormat.format == vk::Format::eUndefined) {
+	if (formats.front().surfaceFormat.format == vk::Format::eUndefined) {
 		return format_;
 	}
 

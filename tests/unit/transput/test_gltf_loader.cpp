@@ -134,6 +134,99 @@ namespace
 				requirements.Expect(!result.has_value());
 			};
 
+			co_yield "triangle_fixture"_test = [&](const Requirements& requirements)
+			{
+				GLTFLoader loader;
+				auto result = loader.Load(std::filesystem::path(SOUL_TEST_ASSET_DIR) / "triangle.gltf");
+				requirements.Expect(result.has_value());
+				if (result)
+				{
+					requirements.ExpectEquals(result->data.vertexCount, std::uint32_t{3});
+					requirements.ExpectEquals(result->data.indices.size(), std::size_t{3});
+					requirements.Expect(result->data.indices == std::vector<Index>{0, 2, 1});
+					requirements.Expect(result->data.vertexData[5] == 1.0f);
+					requirements.Expect(result->data.IsValid());
+					auto minimum = result->bounds.Min();
+					auto maximum = result->bounds.Max();
+					requirements.Expect(minimum.x == 0 && minimum.y == 0 && minimum.z == 0);
+					requirements.Expect(maximum.x == 1 && maximum.y == 1 && maximum.z == 0);
+				}
+			};
+
+			co_yield "selection_discards_stale_results"_test = [&](const Requirements& requirements)
+			{
+				MeshSelection selection;
+				MeshSelection other;
+				auto first = selection.Begin();
+				auto second = selection.Begin();
+				auto otherRequest = other.Begin();
+				LoadedMesh firstMesh;
+				firstMesh.name = "first";
+				LoadedMesh secondMesh;
+				secondMesh.name = "second";
+				requirements.Expect(!selection.Complete(first, std::move(firstMesh)));
+				requirements.Expect(!selection.Complete(otherRequest, LoadedMesh{}));
+				requirements.Expect(selection.Complete(second, std::move(secondMesh)));
+				auto retained = selection.Current();
+				requirements.Expect(retained && retained->name == "second");
+				requirements.Expect(!selection.Complete(second, LoadedMesh{}));
+				auto third = selection.Begin();
+				selection.Clear();
+				requirements.Expect(!selection.Complete(third, LoadedMesh{}));
+				requirements.Expect(!selection.Current());
+				requirements.Expect(retained && retained->name == "second");
+			};
+
+			co_yield "out_of_bounds_accessors"_test = [&](const Requirements& requirements)
+			{
+				GLTFLoader loader;
+				const std::string json = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":999999999,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})";
+				auto result = loader.LoadFromMemory(std::as_bytes(std::span(json)), ".gltf");
+				requirements.Expect(!result.has_value());
+				if (!result)
+					requirements.Expect(result.error() == MakeErrorCode(MeshErrorCode::OutOfBounds));
+			};
+
+			co_yield "invalid_indices"_test = [&](const Requirements& requirements)
+			{
+				GLTFLoader loader;
+				const std::string json = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":39,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAEH"}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":3}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5121,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}]})";
+				auto result = loader.LoadFromMemory(std::as_bytes(std::span(json)), ".gltf");
+				requirements.Expect(!result.has_value());
+				if (!result)
+					requirements.Expect(result.error() == MakeErrorCode(MeshErrorCode::InvalidIndexData));
+			};
+
+			co_yield "incomplete_triangle"_test = [&](const Requirements& requirements)
+			{
+				GLTFLoader loader;
+				const std::string json = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})";
+				auto result = loader.LoadFromMemory(std::as_bytes(std::span(json)), ".gltf");
+				requirements.Expect(!result.has_value());
+				if (!result)
+					requirements.Expect(result.error() == MakeErrorCode(MeshErrorCode::InvalidIndexData));
+			};
+
+			co_yield "truncated_index_buffer"_test = [&](const Requirements& requirements)
+			{
+				GLTFLoader loader;
+				const std::string json = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":35,"byteLength":1}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5121,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}]})";
+				auto result = loader.LoadFromMemory(std::as_bytes(std::span(json)), ".gltf");
+				requirements.Expect(!result.has_value());
+				if (!result)
+					requirements.Expect(result.error() == MakeErrorCode(MeshErrorCode::OutOfBounds));
+			};
+
+			co_yield "mismatched_attribute_count"_test = [&](const Requirements& requirements)
+			{
+				GLTFLoader loader;
+				const std::string json = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}]})";
+				auto result = loader.LoadFromMemory(std::as_bytes(std::span(json)), ".gltf");
+				requirements.Expect(!result.has_value());
+				if (!result)
+					requirements.Expect(result.error() == MakeErrorCode(MeshErrorCode::InvalidAccessor));
+			};
+
 			co_yield "load_box_glb"_test = [&](const Requirements& requirements)
 			{
 				const std::filesystem::path boxPath = "resources/assets/box/box.glb";

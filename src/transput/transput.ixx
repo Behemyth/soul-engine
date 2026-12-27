@@ -6,6 +6,7 @@ export import :shader;
 // Mesh loading
 export import :mesh_error;
 export import :mesh_loader;
+export import :mesh_selection;
 export import :gltf_types;
 export import :gltf_loader;
 

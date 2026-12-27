@@ -1,0 +1,25 @@
+[build-system]
+requires = ["cppython[cmake,conan,git]", "nanobind>=3.1"]
+build-backend = "cppython.build"
+
+[project]
+name = "soul-engine-python"
+version = "0.0.1"
+description = "Python bindings for Soul Engine."
+requires-python = ">=3.15"
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+wheel.packages = ["src/soul_engine"]
+
+[tool.cppython]
+dependencies = ["soul-engine>=0.0.0.dev1"]
+identities-file = "../../tool/catalog.json"
+
+[tool.cppython.generators.cmake]
+minimum-version = "4.5.0rc1"
+
+[tool.cppython.providers.conan]
+remotes = []
+skip_upload = true
+settings = { "compiler.cppstd" = "23" }

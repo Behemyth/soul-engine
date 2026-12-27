@@ -34,6 +34,7 @@ target_sources(soul-engine
 			pipeline/vulkan_pipeline_cache.ixx
 			# Surface
 			surface/vulkan_surface.ixx
+			surface/vulkan_native_window.ixx
 			surface/vulkan_swap_chain.ixx
 			surface/vulkan_frame.ixx
 			# Shader

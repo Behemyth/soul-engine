@@ -152,6 +152,13 @@ public:
 		ViewerApp(params, std::move(inputBackend), std::move(windowBackend), 
 		          VulkanRasterBackend<Scheduler>(schedulerBackend))
 	{
+		GetSoul().Input().SetWindowBackend(*GetSoul().Window());
+		GetSoul().Window()->SetBeforeWindowRemoved([this](SDLWindow&) {
+			if (hasValidSurface_) {
+				GetSoul().Raster().RemoveSurface(surfaceEntity_);
+				hasValidSurface_ = false;
+			}
+		});
 	}
 
 protected:
@@ -329,6 +336,7 @@ protected:
 			if (!GetSoul().Window()->Active())
 			{
 				GetSoul().SetActive(false);
+				return;
 			}
 		}
 

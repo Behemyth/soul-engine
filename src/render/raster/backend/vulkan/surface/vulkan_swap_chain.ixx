@@ -17,6 +17,7 @@ public:
 	static VulkanResult<VulkanSwapChain> Create(VulkanDevice<SchedulerType>&,
 		VulkanSurface&,
 		bool,
+		vk::Extent2D,
 		VulkanSwapChain* = nullptr);
 
 	VulkanSwapChain(VulkanSwapChain&& other) noexcept :
@@ -35,10 +36,10 @@ public:
 		if (this != &other) {
 			// Clean up current resources if valid
 			if (swapChain_) {
+				device_.waitIdle();
 				for (auto& view : renderImageViews_) {
 					device_.destroyImageView(view);
 				}
-				device_.waitIdle();
 				device_.destroySwapchainKHR(swapChain_);
 			}
 			// Move from other
@@ -57,10 +58,10 @@ public:
 
 	~VulkanSwapChain() {
 		if (swapChain_) {
+			device_.waitIdle();
 			for (auto& view : renderImageViews_) {
 				device_.destroyImageView(view);
 			}
-			device_.waitIdle();
 			device_.destroySwapchainKHR(swapChain_);
 		}
 	}
@@ -118,6 +119,7 @@ template<SchedulerBackend SchedulerType>
 VulkanResult<VulkanSwapChain<SchedulerType>> VulkanSwapChain<SchedulerType>::Create(VulkanDevice<SchedulerType>& device,
 	VulkanSurface& surface,
 	bool vSync,
+	vk::Extent2D requestedSize,
 	VulkanSwapChain* oldSwapChain)
 {
 	VulkanSwapChain swapChain;
@@ -138,7 +140,10 @@ VulkanResult<VulkanSwapChain<SchedulerType>> VulkanSwapChain<SchedulerType>::Cre
 
 	vk::Extent2D swapChainSize;
 	if (surfaceCapabilities.currentExtent.width == std::numeric_limits<uint32_t>::max()) {
-		swapChainSize = swapChain.size_;
+		swapChainSize.width = std::clamp(requestedSize.width,
+			surfaceCapabilities.minImageExtent.width, surfaceCapabilities.maxImageExtent.width);
+		swapChainSize.height = std::clamp(requestedSize.height,
+			surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.height);
 	}
 	else {
 		swapChainSize = surfaceCapabilities.currentExtent;

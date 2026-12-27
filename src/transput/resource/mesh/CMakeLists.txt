@@ -6,6 +6,7 @@ target_sources(soul-engine
 		FILE_SET CXX_MODULES FILES
 			mesh_error.ixx
 			mesh_loader.ixx
+			mesh_selection.ixx
 )
 
 if(BUILD_GLTF_LOADER)

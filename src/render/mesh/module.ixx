@@ -5,3 +5,4 @@ export import :mesh;
 export import :meshlet;
 export import :primitives;
 export import :upload;
+export import :preview;

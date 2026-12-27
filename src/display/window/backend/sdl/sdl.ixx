@@ -117,6 +117,11 @@ public:
 	SDLWindowBackend& operator=(const SDLWindowBackend&)	 = delete;
 	SDLWindowBackend& operator=(SDLWindowBackend&&) noexcept = default;
 
+	void SetBeforeWindowRemoved(std::function<void(SDLWindow&)> callback)
+	{
+		beforeWindowRemoved_ = std::move(callback);
+	}
+
 	void Update() override
 	{
 		// Events are handled by input backend during Poll()
@@ -171,9 +176,11 @@ protected:
 		window.SetNativeHandle(sdlWindow);
 	}
 
-	void OnWindowDestroyed([[maybe_unused]] SDLWindow& window) override
+	void OnWindowDestroyed(SDLWindow& window) override
 	{
-		// SDL window is automatically destroyed in SDLWindow destructor
+		if (beforeWindowRemoved_) {
+			beforeWindowRemoved_(window);
+		}
 	}
 
 private:
@@ -214,4 +221,5 @@ private:
 
 	SDLBackend& sdlBackend_;
 	std::vector<const char*> vulkanExtensions_;
+	std::function<void(SDLWindow&)> beforeWindowRemoved_;
 };

@@ -18,6 +18,7 @@ project(SoulEngine
 find_package(portability REQUIRED)
 find_package(periapsis REQUIRED)
 find_package(cppaste REQUIRED)
+find_package(honesty CONFIG REQUIRED)
 find_package(SDL3 REQUIRED)
 find_package(glaze REQUIRED)
 find_package(freetype REQUIRED)
@@ -29,45 +30,13 @@ find_package(VulkanMemoryAllocator REQUIRED)
 # Vulkan-Hpp's module interfaces ship alongside the Conan vulkan-headers
 find_path(Vulkan_INCLUDE_DIR NAMES vulkan/vulkan.cppm REQUIRED)
 
-# Slang comes from a Slang release when one is on the package search path, for example through
-# SLANG_ROOT. Its package also locates slangc. Otherwise Slang comes from the Vulkan SDK, which
-# ships it without a CMake config
-find_package(slang CONFIG QUIET)
-
-if(TARGET slang::slang)
-	message(STATUS "Found Slang: ${slang_DIR}")
-else()
-	if(NOT DEFINED ENV{VULKAN_SDK})
-		message(FATAL_ERROR
-			"Slang not found. Install the Vulkan SDK (see tool/porringer/porringer.json), "
-			"or set SLANG_ROOT to an unpacked Slang release."
-		)
-	endif()
-
-	cmake_path(SET VULKAN_SDK_ROOT NORMALIZE "$ENV{VULKAN_SDK}")
-
-	find_path(SLANG_INCLUDE_DIR
-		NAMES slang.h
-		PATHS "${VULKAN_SDK_ROOT}/Include/slang"
-		NO_DEFAULT_PATH
+include(soul_slang)
+soul_find_slang()
+if(NOT SOUL_SLANG_FOUND)
+	message(FATAL_ERROR
+		"Slang not found. Install the Vulkan SDK (see tool/porringer/porringer.json), "
+		"or set SLANG_ROOT to an unpacked Slang release."
 	)
-
-	find_library(SLANG_LIBRARY
-		NAMES slang
-		PATHS "${VULKAN_SDK_ROOT}/Lib"
-		NO_DEFAULT_PATH
-	)
-
-	if(SLANG_INCLUDE_DIR AND SLANG_LIBRARY)
-		add_library(slang::slang UNKNOWN IMPORTED)
-		set_target_properties(slang::slang PROPERTIES
-			IMPORTED_LOCATION "${SLANG_LIBRARY}"
-			INTERFACE_INCLUDE_DIRECTORIES "${SLANG_INCLUDE_DIR}"
-		)
-		message(STATUS "Found Slang: ${SLANG_LIBRARY}")
-	else()
-		message(FATAL_ERROR "Slang not found in Vulkan SDK at ${VULKAN_SDK_ROOT}")
-	endif()
 endif()
 
 # #############################################
@@ -126,6 +95,7 @@ target_compile_features(soul-engine PUBLIC cxx_std_23)
 target_link_libraries(soul-engine
 	PUBLIC
 	synodic::cppaste
+	synodic::honesty_runtime
 	PRIVATE
 	synodic::periapsis
 	synodic::portability
@@ -197,17 +167,10 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src FILES ${file_list})
 # #############################################
 # Sub-projects
 if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-	# Honesty is a test-only dependency, installed via the CPPython 'test' dependency group
-	find_package(honesty QUIET)
+	# Do not include CTest because it adds targets and integrations we do not want to support
+	enable_testing()
 
-	if(honesty_FOUND)
-		# Do not include CTest because it adds targets and integrations we do not want to support
-		enable_testing()
-
-		add_subdirectory(tests)
-	else()
-		message(STATUS "Honesty not found; skipping tests. Install with 'cppython install [test]' to enable them.")
-	endif()
+	add_subdirectory(tests)
 endif()
 
 if(BUILD_EXAMPLES AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/examples)
@@ -217,6 +180,11 @@ endif()
 # Installation
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+
+install(DIRECTORY "${SHADER_OUTPUT_DIR}/"
+	DESTINATION "${CMAKE_INSTALL_DATADIR}/soul-engine/shaders"
+	FILES_MATCHING PATTERN "*.spv"
+)
 
 # Generate package config files
 write_basic_package_version_file(
@@ -229,6 +197,7 @@ configure_package_config_file(
 	tool/cmake/soul-engineConfig.cmake.in
 	soul-engineConfig.cmake
 	INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/soul-engine
+	PATH_VARS CMAKE_INSTALL_DATADIR
 )
 
 install(TARGETS soul-engine VulkanHppModule ${VULKAN_MODULE_EXPORT_TARGET}
@@ -249,11 +218,28 @@ install(EXPORT soul-engineTargets
 	FILE soul-engineTargets.cmake
 	NAMESPACE synodic::
 	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/soul-engine
+	CXX_MODULES_DIRECTORY cxx-modules
 )
 
 install(
 	FILES
 	${CMAKE_CURRENT_BINARY_DIR}/soul-engineConfig.cmake
 	${CMAKE_CURRENT_BINARY_DIR}/soul-engineConfigVersion.cmake
+	${CMAKE_CURRENT_SOURCE_DIR}/tool/cmake/soul_slang.cmake
 	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/soul-engine
 )
+
+set(soul_engine_BUILD_PACKAGE_DIR ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/soul-engine)
+file(GENERATE OUTPUT "${soul_engine_BUILD_PACKAGE_DIR}/soul-engineBuildTree.cmake"
+	CONTENT "set(soul-engine_SHADER_DIR [==[${SHADER_OUTPUT_DIR}]==])\n")
+export(EXPORT soul-engineTargets
+	FILE ${soul_engine_BUILD_PACKAGE_DIR}/soul-engineTargets.cmake
+	NAMESPACE synodic::
+	CXX_MODULES_DIRECTORY cxx-modules
+)
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/soul-engineConfig.cmake
+	${soul_engine_BUILD_PACKAGE_DIR}/soul-engineConfig.cmake COPYONLY)
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/soul-engineConfigVersion.cmake
+	${soul_engine_BUILD_PACKAGE_DIR}/soul-engineConfigVersion.cmake COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/tool/cmake/soul_slang.cmake
+	${soul_engine_BUILD_PACKAGE_DIR}/soul_slang.cmake COPYONLY)

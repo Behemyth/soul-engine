@@ -31,6 +31,11 @@ public:
 	SDLInputBackend& operator=(const SDLInputBackend&) = delete;
 	SDLInputBackend& operator=(SDLInputBackend&&) noexcept = default;
 
+	void SetWindowBackend(SDLWindowBackend& windowBackend)
+	{
+		windowBackend_ = &windowBackend;
+	}
+
 	bool Poll() override
 	{
 		SDL_Event event;

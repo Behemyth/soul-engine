@@ -47,6 +47,7 @@ public:
 
 	~VulkanDevice()
 	{
+		allocator_.reset();
 		if (device_)
 		{
 			device_.destroy();
@@ -73,6 +74,7 @@ public:
 	{
 		if (this != &other)
 		{
+			allocator_.reset();
 			if (device_)
 			{
 				device_.destroy();
@@ -106,12 +108,12 @@ public:
 
 	VulkanAllocator& Allocator() noexcept
 	{
-		return allocator_;
+		return *allocator_;
 	}
 
 	const VulkanAllocator& Allocator() const noexcept
 	{
-		return allocator_;
+		return *allocator_;
 	}
 
 	bool SurfaceSupported(vk::SurfaceKHR&);
@@ -142,7 +144,7 @@ private:
 	std::vector<VulkanQueue> computeQueues_;
 	std::vector<VulkanQueue> transferQueues_;
 
-	VulkanAllocator allocator_;
+	std::optional<VulkanAllocator> allocator_;
 };
 
 // Public constructor - delegates to private constructor with BuildResult
@@ -174,7 +176,7 @@ VulkanDevice<SchedulerType>::VulkanDevice(
 	scheduler_(scheduler),
 	physicalDevice_(physicalDevice),
 	device_(buildResult.device),
-	allocator_(instance, physicalDevice_, device_, vulkanApiVersion)
+	allocator_(std::in_place, instance, physicalDevice_, device_, vulkanApiVersion)
 {
 	// Initialize device-level functions in the dynamic dispatcher
 	// This loads extension functions like vkCmdBindDescriptorBuffersEXT, vkGetDescriptorEXT

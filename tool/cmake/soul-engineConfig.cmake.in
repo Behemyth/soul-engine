@@ -2,6 +2,36 @@
 
 include(CMakeFindDependencyMacro)
 
+find_dependency(cppaste)
+find_dependency(honesty CONFIG)
+find_dependency(periapsis)
+find_dependency(portability)
+find_dependency(SDL3)
+find_dependency(VulkanHeaders)
+find_dependency(VulkanLoader)
+find_dependency(VulkanMemoryAllocator)
+find_dependency(freetype)
+find_dependency(meshoptimizer)
+if(@BUILD_GLTF_LOADER@)
+	find_dependency(glaze)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/soul_slang.cmake")
+soul_find_slang()
+if(NOT SOUL_SLANG_FOUND)
+	set(soul-engine_FOUND FALSE)
+	set(soul-engine_NOT_FOUND_MESSAGE
+		"Slang was not found. Install the Vulkan SDK or set SLANG_ROOT to a Slang release."
+	)
+	return()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/soul-engineTargets.cmake")
+
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/soul-engineBuildTree.cmake")
+	include("${CMAKE_CURRENT_LIST_DIR}/soul-engineBuildTree.cmake")
+else()
+	set(soul-engine_SHADER_DIR "@PACKAGE_CMAKE_INSTALL_DATADIR@/soul-engine/shaders")
+endif()
 
 check_required_components(soul-engine)

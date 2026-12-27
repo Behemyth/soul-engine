@@ -34,6 +34,16 @@ export using SurfaceId = std::uint64_t;
 export using PassId = std::uint64_t;
 export using SubPassId = std::uint64_t;
 export using BufferId = std::uint64_t;
+export using VulkanTargetId = std::uint64_t;
+
+// The allocator retains ownership of the image and view.
+export struct VulkanSuppliedTarget {
+	vk::Device device;
+	vk::Image image;
+	vk::ImageView view;
+	vk::Extent2D extent;
+	vk::Format format;
+};
 
 // GPU buffer data holding Vulkan buffer resources
 export struct BufferData {
@@ -194,6 +204,40 @@ struct RenderPassData {
 	RenderPassData& operator=(RenderPassData&&) noexcept = default;
 };
 
+template<SchedulerBackend SchedulerType>
+struct VulkanTargetData {
+	vk::Device device;
+	VulkanAllocator* allocator;
+	VulkanSuppliedTarget target;
+	PassId passId;
+	std::shared_ptr<RenderTargetLeases> leases;
+	std::uint64_t generation;
+	std::uint32_t image;
+	std::optional<RenderTargetLeases::Attachment> attachment;
+	DepthBuffer depth;
+	std::optional<VulkanFrameBuffer<SchedulerType>> framebuffer;
+
+	VulkanTargetData(vk::Device deviceIn, VulkanAllocator& allocatorIn,
+		const VulkanSuppliedTarget& targetIn, PassId passIdIn,
+		std::shared_ptr<RenderTargetLeases> leasesIn, const RenderTargetLease& lease) :
+		device(deviceIn), allocator(&allocatorIn), target(targetIn), passId(passIdIn),
+		leases(std::move(leasesIn)), generation(lease.generation), image(lease.image) {}
+
+	~VulkanTargetData() {
+		framebuffer.reset();
+		if (depth.view) {
+			device.destroyImageView(depth.view);
+		}
+		if (depth.image) {
+			allocator->DestroyImage(depth.image, depth.allocation);
+		}
+		attachment.reset();
+	}
+
+	VulkanTargetData(const VulkanTargetData&) = delete;
+	VulkanTargetData& operator=(const VulkanTargetData&) = delete;
+};
+
 // SubPass data
 export struct SubPassData {
 	PassId parentPass;
@@ -210,7 +254,7 @@ public:
 
 	static constexpr std::uint32_t frameCount = 3;
 
-	VulkanRasterBackend(SchedulerType&);
+	explicit VulkanRasterBackend(SchedulerType&, std::filesystem::path shaderDirectory = {});
 	~VulkanRasterBackend() override;
 
 	VulkanRasterBackend(const VulkanRasterBackend &) = delete;
@@ -226,6 +270,14 @@ public:
 	Entity CreateSubPass(Entity, const ShaderSet&, std::function<void(Entity)>) override;
 	void ExecutePass(Entity, Entity, CommandList&) override;
 	void ExecutePassWithFlags(Entity, Entity, CommandList&, PassExecutionFlags) override;
+	// Record on the engine graphics queue. The caller synchronizes acquisition,
+	// submission, presentation, and retirement of the borrowed image and view.
+	Entity CreateTargetPass(const ShaderSet&, std::function<void(Entity)>, vk::Format);
+	VulkanTargetId CreateTarget(Entity, const VulkanSuppliedTarget&,
+		std::shared_ptr<RenderTargetLeases>, const RenderTargetLease&);
+	void RecordTarget(Entity, VulkanTargetId, const RenderTargetLease&,
+		const vk::CommandBuffer&, vk::ImageLayout, CommandList&);
+	void RemoveTarget(VulkanTargetId);
 
 	//RenderPass Modification
 	void CreatePassInput(Entity, Entity, Format) override;
@@ -267,20 +319,28 @@ public:
 
 	[[nodiscard]] const VulkanInstance& Instance() const;
 	[[nodiscard]] std::uint64_t InstanceHandle() const;
+	[[nodiscard]] vk::Device DeviceHandle() const;
+	[[nodiscard]] std::uint64_t DeviceIdentity() const;
+	[[nodiscard]] vk::PhysicalDevice PhysicalDeviceHandle() const;
+	[[nodiscard]] std::uint32_t GraphicsQueueFamily() const;
 
 
 private:
 
 	SchedulerType& scheduler_;
 	std::uint32_t currentFrame_;
+	std::filesystem::path shaderDirectory_;
+	std::unique_ptr<VulkanInstance> instance_;
 
 	vk::Format ConvertFormat(Format);
+	Entity CreatePassForOutput(const ShaderSet&, std::function<void(Entity)>, vk::Format, vk::ImageLayout);
 
 	// ID generators
 	SurfaceId nextSurfaceId_ = 1;
 	PassId nextPassId_ = 1;
 	SubPassId nextSubPassId_ = 1;
 	BufferId nextBufferId_ = 1;
+	VulkanTargetId nextTargetId_ = 1;
 
 	SurfaceId GenerateSurfaceId() { return nextSurfaceId_++; }
 	PassId GeneratePassId() { return nextPassId_++; }
@@ -288,13 +348,16 @@ private:
 	BufferId GenerateBufferId() { return nextBufferId_++; }
 
 	// Depth buffer management
-	void CreateDepthBuffer(SurfaceData<SchedulerType>& surfaceData, peri::math::Vec2<std::uint32_t> size);
-	void DestroyDepthBuffer(SurfaceData<SchedulerType>& surfaceData);
+	void CreateDepthBuffer(DepthBuffer&, peri::math::Vec2<std::uint32_t> size);
+	void DestroyDepthBuffer(DepthBuffer&);
 
 	// Command helpers
 	void Draw(DrawCommand&, vk::CommandBuffer&);
 	void UpdateBuffer(UpdateBufferCommand&, vk::CommandBuffer&);
 	void CopyBuffer(CopyBufferCommand&, vk::CommandBuffer&);
+	void RecordPass(RenderPassData<SchedulerType>&, VulkanFrameBuffer<SchedulerType>&,
+		vk::Extent2D, const vk::CommandBuffer&, CommandList&);
+	void FinishPass(SurfaceData<SchedulerType>&, FrameData<SchedulerType>&, const vk::CommandBuffer&, bool);
 
 	// Vulkan infrastructure
 	std::vector<VulkanPhysicalDevice> physicalDevices_;
@@ -306,6 +369,7 @@ private:
 	std::unordered_map<PassId, RenderPassData<SchedulerType>> renderPasses_;
 	std::unordered_map<SubPassId, SubPassData> subPasses_;
 	std::unordered_map<BufferId, BufferData> buffers_;
+	std::unordered_map<VulkanTargetId, std::unique_ptr<VulkanTargetData<SchedulerType>>> targets_;
 
 	// Staging buffer for uploads (device-local buffers require staging)
 	std::optional<BufferData> stagingBuffer_;
@@ -318,9 +382,6 @@ private:
 	std::optional<VulkanGPUAllocator> gpuAllocator_;
 	std::optional<VulkanFrameAllocator> frameAllocator_;
 
-	// TODO: put on stack and remove deferred construction
-	std::unique_ptr<VulkanInstance> instance_;
-
 public:
 	// Expose GPU allocator for bindless patterns
 	[[nodiscard]] VulkanGPUAllocator* GPUAllocator() { 
@@ -330,9 +391,11 @@ public:
 
 // Template implementations
 template<SchedulerBackend SchedulerType>
-VulkanRasterBackend<SchedulerType>::VulkanRasterBackend(SchedulerType& scheduler):
+VulkanRasterBackend<SchedulerType>::VulkanRasterBackend(
+	SchedulerType& scheduler, std::filesystem::path shaderDirectory):
 	scheduler_(scheduler),
-	currentFrame_(0)
+	currentFrame_(0),
+	shaderDirectory_(shaderDirectory.empty() ? std::filesystem::path(SOUL_SHADER_DIR) : std::move(shaderDirectory))
 {
 	// setup Vulkan app info
 	vk::ApplicationInfo appInfo;
@@ -417,8 +480,19 @@ VulkanRasterBackend<SchedulerType>::~VulkanRasterBackend()
 	// Wait for all GPU work to complete before destroying resources
 	if (!devices_.empty()) {
 		devices_[0].Logical().waitIdle();
-		
-		// Texture/sampler heaps and bindless layout destructors handle their own cleanup
+		for (auto& [id, surface] : surfaces_) {
+			surface.swapchainFramebuffers.clear();
+			DestroyDepthBuffer(surface.depthBuffer);
+		}
+		auto& allocator = devices_[0].Allocator();
+		for (auto& [id, buffer] : buffers_) {
+			if (buffer.buffer) {
+				allocator.DestroyBuffer(buffer.buffer, buffer.allocation);
+			}
+		}
+		if (stagingBuffer_ && stagingBuffer_->buffer) {
+			allocator.DestroyBuffer(stagingBuffer_->buffer, stagingBuffer_->allocation);
+		}
 	}
 }
 
@@ -434,6 +508,7 @@ void VulkanRasterBackend<SchedulerType>::Present()
 		std::vector<vk::Semaphore> presentSemaphores;
 		std::vector<vk::SwapchainKHR> presentSwapChains;
 		std::vector<std::uint32_t> imageIndices;
+		std::vector<SurfaceId> presentedSurfaces;
 
 		for (auto& [surfaceId, surfaceData] : surfaces_) {
 			if (!surfaceData.swapChain.has_value()) {
@@ -452,6 +527,7 @@ void VulkanRasterBackend<SchedulerType>::Present()
 					presentSemaphores.push_back(frameData.renderFinishedSemaphore->Handle());
 					imageIndices.push_back(swapChain.ActiveImageIndex());
 					presentSwapChains.push_back(swapChain.Handle());
+					presentedSurfaces.push_back(surfaceId);
 					frameData.readyToPresent = false;  // Reset for next frame
 				}
 			}
@@ -465,7 +541,11 @@ void VulkanRasterBackend<SchedulerType>::Present()
 				// Handle swapchain out of date - will be recreated on next frame
 				if (presentResult == vk::Result::eErrorOutOfDateKHR ||
 					presentResult == vk::Result::eSuboptimalKHR) {
-					// TODO: Mark surfaces for swapchain recreation
+					for (auto surfaceId : presentedSurfaces) {
+						surfaces_.at(surfaceId).needsSwapchainRecreation = true;
+					}
+				} else if (presentResult != vk::Result::eSuccess) {
+					throw std::runtime_error("Vulkan swapchain presentation failed");
 				}
 			}
 		}
@@ -496,7 +576,138 @@ void VulkanRasterBackend<SchedulerType>::UpdateSceneLighting([[maybe_unused]] co
 }
 
 template<SchedulerBackend SchedulerType>
-Entity VulkanRasterBackend<SchedulerType>::CreatePass([[maybe_unused]] const ShaderSet& shaderSet, std::function<void(Entity)> function)
+Entity VulkanRasterBackend<SchedulerType>::CreatePass(const ShaderSet& shaderSet, std::function<void(Entity)> function)
+{
+	return CreatePassForOutput(shaderSet, std::move(function), vk::Format::eB8G8R8A8Unorm,
+		vk::ImageLayout::ePresentSrcKHR);
+}
+
+template<SchedulerBackend SchedulerType>
+Entity VulkanRasterBackend<SchedulerType>::CreateTargetPass(
+	const ShaderSet& shaderSet, std::function<void(Entity)> function, vk::Format format)
+{
+	if (format != vk::Format::eR8G8B8A8Unorm && format != vk::Format::eR8G8B8A8Srgb) {
+		throw std::invalid_argument("Unsupported Vulkan target format");
+	}
+	return CreatePassForOutput(shaderSet, std::move(function), format, vk::ImageLayout::eShaderReadOnlyOptimal);
+}
+
+template<SchedulerBackend SchedulerType>
+VulkanTargetId VulkanRasterBackend<SchedulerType>::CreateTarget(
+	Entity passEntity, const VulkanSuppliedTarget& target,
+	std::shared_ptr<RenderTargetLeases> leases, const RenderTargetLease& lease)
+{
+	PassId passId;
+	std::memcpy(&passId, &passEntity, sizeof(passId));
+	auto pass = renderPasses_.find(passId);
+	if (pass == renderPasses_.end() || !pass->second.renderPass ||
+		pass->second.attachments[0].format != target.format ||
+		pass->second.attachments[0].finalLayout != vk::ImageLayout::eShaderReadOnlyOptimal) {
+		throw std::invalid_argument("Render pass is incompatible with the supplied target");
+	}
+	if (target.device != devices_[0].Logical() || !target.image || !target.view ||
+		target.extent.width == 0 || target.extent.height == 0) {
+		throw std::invalid_argument("Invalid Vulkan target or logical device");
+	}
+	if (!leases) {
+		throw std::invalid_argument("Missing render target lease tracker");
+	}
+	const auto description = leases->AcquiredDescription(lease);
+	const auto expectedFormat = target.format == vk::Format::eR8G8B8A8Srgb ?
+		Format::RGBA8_SRGB : Format::RGBA8_UNORM;
+	if (description.width != target.extent.width || description.height != target.extent.height ||
+		description.samples != 1 || description.device != DeviceIdentity() || description.format != expectedFormat) {
+		throw std::invalid_argument("Lease description does not match the Vulkan target");
+	}
+	if (nextTargetId_ == 0) {
+		throw std::overflow_error("Vulkan target identifiers exhausted");
+	}
+
+	auto data = std::make_unique<VulkanTargetData<SchedulerType>>(
+		devices_[0].Logical(), devices_[0].Allocator(), target, passId, std::move(leases), lease);
+	CreateDepthBuffer(data->depth, {target.extent.width, target.extent.height});
+	if (!data->depth.IsValid()) {
+		throw std::runtime_error("Failed to allocate target depth attachment");
+	}
+	std::array<vk::ImageView, 2> views{target.view, data->depth.view};
+	auto extent = target.extent;
+	data->framebuffer.emplace(devices_[0].Logical(), views, *pass->second.renderPass, extent);
+	data->attachment.emplace(data->leases->AttachImage(lease));
+	const auto id = nextTargetId_;
+	targets_.emplace(id, std::move(data));
+	++nextTargetId_;
+	return id;
+}
+
+template<SchedulerBackend SchedulerType>
+void VulkanRasterBackend<SchedulerType>::RecordTarget(
+	Entity passEntity, VulkanTargetId targetId, const RenderTargetLease& lease, const vk::CommandBuffer& commands,
+	vk::ImageLayout previousLayout, CommandList& commandList)
+{
+	PassId passId;
+	std::memcpy(&passId, &passEntity, sizeof(passId));
+	auto pass = renderPasses_.find(passId);
+	auto target = targets_.find(targetId);
+	if (pass == renderPasses_.end() || target == targets_.end() ||
+		target->second->passId != passId || !commands) {
+		throw std::invalid_argument("Invalid pass, target, or command buffer");
+	}
+	if (lease.generation != target->second->generation || lease.image != target->second->image) {
+		throw std::invalid_argument("Lease does not identify this Vulkan target");
+	}
+	(void)target->second->leases->AcquiredDescription(lease);
+	if (previousLayout != vk::ImageLayout::eUndefined &&
+		previousLayout != vk::ImageLayout::eShaderReadOnlyOptimal &&
+		previousLayout != vk::ImageLayout::eTransferSrcOptimal) {
+		throw std::invalid_argument("Unsupported previous Vulkan target layout");
+	}
+
+	vk::ImageMemoryBarrier2 barrier;
+	barrier.srcStageMask = previousLayout == vk::ImageLayout::eUndefined ?
+		vk::PipelineStageFlagBits2::eNone : vk::PipelineStageFlagBits2::eAllCommands;
+	barrier.srcAccessMask = previousLayout == vk::ImageLayout::eUndefined ?
+		vk::AccessFlags2{} : vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+	barrier.dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+	barrier.dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
+	barrier.oldLayout = previousLayout;
+	barrier.newLayout = vk::ImageLayout::eColorAttachmentOptimal;
+	barrier.srcQueueFamilyIndex = std::numeric_limits<std::uint32_t>::max();
+	barrier.dstQueueFamilyIndex = std::numeric_limits<std::uint32_t>::max();
+	barrier.image = target->second->target.image;
+	barrier.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	vk::DependencyInfo dependency;
+	dependency.imageMemoryBarrierCount = 1;
+	dependency.pImageMemoryBarriers = &barrier;
+	commands.pipelineBarrier2(dependency);
+
+	RecordPass(pass->second, *target->second->framebuffer,
+		target->second->target.extent, commands, commandList);
+
+	barrier.srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+	barrier.srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
+	barrier.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader;
+	barrier.dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead;
+	barrier.oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+	barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+	commands.pipelineBarrier2(dependency);
+}
+
+template<SchedulerBackend SchedulerType>
+void VulkanRasterBackend<SchedulerType>::RemoveTarget(VulkanTargetId targetId)
+{
+	auto target = targets_.find(targetId);
+	if (target == targets_.end()) {
+		throw std::invalid_argument("Unknown Vulkan target");
+	}
+	devices_[0].Synchronize();
+	target->second->leases->BeginDetachImage(target->second->generation, target->second->image);
+	targets_.erase(target);
+}
+
+template<SchedulerBackend SchedulerType>
+Entity VulkanRasterBackend<SchedulerType>::CreatePassForOutput(
+	[[maybe_unused]] const ShaderSet& shaderSet, std::function<void(Entity)> function,
+	vk::Format format, vk::ImageLayout finalLayout)
 {
 	// Generate new pass ID
 	const PassId passId = GeneratePassId();
@@ -512,14 +723,15 @@ Entity VulkanRasterBackend<SchedulerType>::CreatePass([[maybe_unused]] const Sha
 	colorAttachment.sType = vk::StructureType::eAttachmentDescription2;
 	colorAttachment.pNext = nullptr;
 	colorAttachment.flags = vk::AttachmentDescriptionFlags();
-	colorAttachment.format = vk::Format::eB8G8R8A8Unorm; // Will be updated when surface is attached
+	colorAttachment.format = format;
 	colorAttachment.samples = vk::SampleCountFlagBits::e1;
 	colorAttachment.loadOp = vk::AttachmentLoadOp::eClear;
 	colorAttachment.storeOp = vk::AttachmentStoreOp::eStore;
 	colorAttachment.stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
 	colorAttachment.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
-	colorAttachment.initialLayout = vk::ImageLayout::eUndefined;
-	colorAttachment.finalLayout = vk::ImageLayout::ePresentSrcKHR;
+	colorAttachment.initialLayout = finalLayout == vk::ImageLayout::ePresentSrcKHR ?
+		vk::ImageLayout::eUndefined : vk::ImageLayout::eColorAttachmentOptimal;
+	colorAttachment.finalLayout = finalLayout;
 
 	// === Depth attachment (index 1) ===
 	const std::uint32_t depthAttachmentIndex = static_cast<std::uint32_t>(passData.attachments.size());
@@ -574,12 +786,35 @@ Entity VulkanRasterBackend<SchedulerType>::CreatePass([[maybe_unused]] const Sha
 		subPassDescriptions.push_back(subPass.Description());
 	}
 
+	{
+		vk::SubpassDependency2 acquire;
+		acquire.srcSubpass = vk::SubpassExternal;
+		acquire.dstSubpass = 0;
+		acquire.srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
+			vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+		acquire.dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
+			vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+		acquire.srcAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+		acquire.dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite |
+			vk::AccessFlagBits::eDepthStencilAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+		passData.dependencies.push_back(acquire);
+	}
+	if (finalLayout == vk::ImageLayout::ePresentSrcKHR) {
+		vk::SubpassDependency2 present;
+		present.srcSubpass = 0;
+		present.dstSubpass = vk::SubpassExternal;
+		present.srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+		present.dstStageMask = vk::PipelineStageFlagBits::eBottomOfPipe;
+		present.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite;
+		passData.dependencies.push_back(present);
+	}
+
 	// Create the VulkanRenderPass
 	passData.renderPass.emplace(devices_[0], passData.attachments, subPassDescriptions, passData.dependencies);
 
 	// Load shaders and create pipeline using the global bindless layout
 	// Shader naming convention: <name>.<stage>.spv
-	std::filesystem::path shaderDir = SOUL_SHADER_DIR;
+	const auto& shaderDir = shaderDirectory_;
 	
 	// PBR shaders for mesh rendering (primary)
 	std::filesystem::path pbrVertexPath = shaderDir / "pbr.vertex.spv";
@@ -668,6 +903,12 @@ Entity VulkanRasterBackend<SchedulerType>::CreatePass([[maybe_unused]] const Sha
 			bindlessPipelineLayout);  // Use global bindless layout
 	}
 
+	if (passData.pipelines.empty()) {
+		renderPasses_.erase(passId);
+		subPasses_.erase(subPassId);
+		throw std::runtime_error("No shader pipeline is available for the Vulkan render pass");
+	}
+
 	// Return pass ID as Entity
 	Entity passEntity;
 	std::memcpy(&passEntity, &passId, sizeof(PassId));
@@ -745,7 +986,7 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 		return; // Pass not fully initialized
 	}
 
-	if (!surfaceData.swapChain.has_value()) {
+	if (!surfaceData.swapChain.has_value() && !surfaceData.needsSwapchainRecreation) {
 		return; // No swapchain
 	}
 
@@ -774,6 +1015,10 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 	if (isFirstPass) {
 		// Check if swapchain needs recreation
 		if (surfaceData.needsSwapchainRecreation) {
+			if (surfaceData.size.x == 0 || surfaceData.size.y == 0) {
+				surfaceData.frameAcquired = false;
+				return;
+			}
 			// Wait for device idle before recreating swapchain
 			devices_[0].Synchronize();
 
@@ -796,9 +1041,12 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 				surfaceData.swapChain.has_value() ? &surfaceData.swapChain.value() : nullptr;
 
 			auto newSwapChainResult = VulkanSwapChain<SchedulerType>::Create(
-				devices_[0], surfaceData.surface, false, oldSwapChain);
+				devices_[0], surfaceData.surface, false,
+				{surfaceData.size.x, surfaceData.size.y}, oldSwapChain);
 
 			if (newSwapChainResult.has_value()) {
+				surfaceData.swapchainFramebuffers.clear();
+				DestroyDepthBuffer(surfaceData.depthBuffer);
 				surfaceData.swapChain.emplace(std::move(newSwapChainResult.value()));
 
 				// Recreate framebuffers with new swapchain image views
@@ -807,10 +1055,9 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 				auto swapChainSize = newSwapChain.Size();
 
 				// Recreate depth buffer to match new swapchain size
-				CreateDepthBuffer(surfaceData, {swapChainSize.width, swapChainSize.height});
+				CreateDepthBuffer(surfaceData.depthBuffer, {swapChainSize.width, swapChainSize.height});
 
 				// Clear old framebuffers and create new ones for each swapchain image
-				surfaceData.swapchainFramebuffers.clear();
 				for (std::size_t i = 0; i < imageViews.size(); ++i) {
 					std::vector<vk::ImageView> attachments = {imageViews[i]};
 					// Add depth attachment if available
@@ -883,6 +1130,20 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 	auto& framebuffer = surfaceData.swapchainFramebuffers[acquiredImageIndex];
 	auto& swapChain = surfaceData.swapChain.value();
 	auto swapChainSize = swapChain.Size();
+
+	RecordPass(passData, framebuffer, swapChainSize, commandBufferHandle, commandList);
+	FinishPass(surfaceData, frameData, commandBufferHandle, isLastPass);
+}
+
+template<SchedulerBackend SchedulerType>
+void VulkanRasterBackend<SchedulerType>::RecordPass(
+	RenderPassData<SchedulerType>& passData,
+	VulkanFrameBuffer<SchedulerType>& framebuffer,
+	vk::Extent2D swapChainSize,
+	const vk::CommandBuffer& commandBufferHandle,
+	CommandList& commandList)
+{
+	auto& renderPass = passData.renderPass.value();
 
 	// Set up render pass begin info with color and depth clear values
 	std::array<vk::ClearValue, 2> clearValues;
@@ -1082,14 +1343,22 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 		}
 		
 		// Fallback: if no draw commands in list, draw default triangle (shader-generated)
-		if (!hasDrawCommands) {
+		if (!hasDrawCommands && !isMeshPipeline) {
 			commandBufferHandle.draw(3, 1, 0, 0);
 		}
 	}
 
 	// End this render pass
 	commandBufferHandle.endRenderPass();
+}
 
+template<SchedulerBackend SchedulerType>
+void VulkanRasterBackend<SchedulerType>::FinishPass(
+	SurfaceData<SchedulerType>& surfaceData,
+	FrameData<SchedulerType>& frameData,
+	const vk::CommandBuffer& commandBufferHandle,
+	bool isLastPass)
+{
 	// =====================================================================
 	// LAST PASS ONLY: End command buffer, submit with semaphores
 	// =====================================================================
@@ -1110,13 +1379,13 @@ void VulkanRasterBackend<SchedulerType>::ExecutePassWithFlags(Entity renderPassE
 
 		// Binary semaphore for presentation
 		signalSemaphoreInfos[0].semaphore = frameData.renderFinishedSemaphore->Handle();
-		signalSemaphoreInfos[0].stageMask = vk::PipelineStageFlagBits2::eAllGraphics;
+		signalSemaphoreInfos[0].stageMask = vk::PipelineStageFlagBits2::eAllCommands;
 		signalSemaphoreInfos[0].value = 0;  // Binary semaphore
 		signalSemaphoreInfos[0].deviceIndex = 0;
 
 		// Timeline semaphore for CPU-GPU frame sync
 		signalSemaphoreInfos[1].semaphore = frameData.frameTimeline->Handle();
-		signalSemaphoreInfos[1].stageMask = vk::PipelineStageFlagBits2::eAllGraphics;
+		signalSemaphoreInfos[1].stageMask = vk::PipelineStageFlagBits2::eAllCommands;
 		signalSemaphoreInfos[1].value = frameData.timelineValue;  // Timeline value
 		signalSemaphoreInfos[1].deviceIndex = 0;
 
@@ -1193,6 +1462,9 @@ void VulkanRasterBackend<SchedulerType>::CreatePassOutput(Entity passEntity, [[m
 template<SchedulerBackend SchedulerType>
 Entity VulkanRasterBackend<SchedulerType>::CreateSurface(NativeSurfaceHandle nativeSurface, peri::math::Vec2<std::uint32_t> size)
 {
+	if (nativeSurface == 0) {
+		throw std::invalid_argument("Vulkan surface handle is null");
+	}
 	auto surfaceHandle = vk::SurfaceKHR(reinterpret_cast<VkSurfaceKHR>(nativeSurface));
 	const SurfaceId surfaceId = GenerateSurfaceId();
 
@@ -1204,41 +1476,40 @@ Entity VulkanRasterBackend<SchedulerType>::CreateSurface(NativeSurfaceHandle nat
 		std::move(vulkanSurface), size);
 
 	if (!inserted) {
-		return Entity(); // Failed to insert
+		throw std::runtime_error("Failed to register Vulkan surface");
 	}
 
 	auto& surfaceData = surfaceIt->second;
+	try {
+		surfaceData.surface.UpdateFormat(devices_[0]);
+		if (size.x == 0 || size.y == 0) {
+			surfaceData.needsSwapchainRecreation = true;
+		} else {
+			auto swapChainResult = VulkanSwapChain<SchedulerType>::Create(
+				devices_[0], surfaceData.surface, false, {size.x, size.y});
+			if (!swapChainResult.has_value()) {
+				throw std::runtime_error("Failed to create Vulkan swapchain");
+			}
+			surfaceData.swapChain.emplace(std::move(swapChainResult.value()));
+			auto swapChainSize = surfaceData.swapChain->Size();
+			CreateDepthBuffer(surfaceData.depthBuffer, {swapChainSize.width, swapChainSize.height});
+		}
 
-	// Update surface format based on device capabilities
-	surfaceData.surface.UpdateFormat(devices_[0]);
-
-	// Create swapchain
-	auto swapChainResult = VulkanSwapChain<SchedulerType>::Create(
-		devices_[0], surfaceData.surface, false);
-
-	if (!swapChainResult.has_value()) {
-		surfaces_.erase(surfaceId);
-		return Entity(); // Failed to create swapchain
-	}
-
-	surfaceData.swapChain.emplace(std::move(swapChainResult.value()));
-
-	// Create depth buffer matching swapchain size
-	auto swapChainSize = surfaceData.swapChain->Size();
-	CreateDepthBuffer(surfaceData, {swapChainSize.width, swapChainSize.height});
-
-	// Create frame synchronization resources
-	surfaceData.frames.resize(frameCount);
-
-	for (std::uint32_t i = 0; i < frameCount; ++i) {
-		auto& frame = surfaceData.frames[i];
-		frame.imageAvailableSemaphore.emplace(devices_[0].Logical());  // Binary for swapchain acquire
-		frame.renderFinishedSemaphore.emplace(devices_[0].Logical());  // Binary for swapchain present
-		frame.frameTimeline.emplace(devices_[0].Logical(), 0);         // Timeline for frame sync, start at 0
-		frame.timelineValue = 0;
-		frame.commandBuffer.emplace(commandPools_.back().Handle(),
-			devices_[0].Logical(), vk::CommandBufferUsageFlagBits::eOneTimeSubmit,
-			vk::CommandBufferLevel::ePrimary);
+		surfaceData.frames.resize(frameCount);
+		for (std::uint32_t i = 0; i < frameCount; ++i) {
+			auto& frame = surfaceData.frames[i];
+			frame.imageAvailableSemaphore.emplace(devices_[0].Logical());
+			frame.renderFinishedSemaphore.emplace(devices_[0].Logical());
+			frame.frameTimeline.emplace(devices_[0].Logical(), 0);
+			frame.timelineValue = 0;
+			frame.commandBuffer.emplace(commandPools_.back().Handle(),
+				devices_[0].Logical(), vk::CommandBufferUsageFlagBits::eOneTimeSubmit,
+				vk::CommandBufferLevel::ePrimary);
+		}
+	} catch (...) {
+		DestroyDepthBuffer(surfaceData.depthBuffer);
+		surfaces_.erase(surfaceIt);
+		throw;
 	}
 
 	// Return surface ID as Entity
@@ -1262,19 +1533,7 @@ void VulkanRasterBackend<SchedulerType>::UpdateSurface(Entity surfaceEntity, per
 	auto& surfaceData = surfaceIt->second;
 	surfaceData.size = size;
 
-	// Update format
-	surfaceData.surface.UpdateFormat(devices_[0]);
-
-	// Recreate swapchain
-	VulkanSwapChain<SchedulerType>* oldSwapChain =
-		surfaceData.swapChain.has_value() ? &surfaceData.swapChain.value() : nullptr;
-
-	auto newSwapChainResult = VulkanSwapChain<SchedulerType>::Create(
-		devices_[0], surfaceData.surface, false, oldSwapChain);
-
-	if (newSwapChainResult.has_value()) {
-		surfaceData.swapChain.emplace(std::move(newSwapChainResult.value()));
-	}
+	surfaceData.needsSwapchainRecreation = true;
 }
 
 template<SchedulerBackend SchedulerType>
@@ -1292,9 +1551,14 @@ void VulkanRasterBackend<SchedulerType>::RemoveSurface(Entity surfaceEntity)
 	// Destroy depth buffer before removing surface
 	auto surfaceIt = surfaces_.find(surfaceId);
 	if (surfaceIt != surfaces_.end()) {
-		DestroyDepthBuffer(surfaceIt->second);
+		surfaceIt->second.swapchainFramebuffers.clear();
+		DestroyDepthBuffer(surfaceIt->second.depthBuffer);
 	}
 
+	for (auto& [passId, pass] : renderPasses_) {
+		auto& attached = pass.attachedSurfaces;
+		attached.erase(std::remove(attached.begin(), attached.end(), surfaceId), attached.end());
+	}
 	surfaces_.erase(surfaceId);
 }
 
@@ -1337,7 +1601,7 @@ void VulkanRasterBackend<SchedulerType>::AttachSurface(Entity renderPassEntity, 
 		auto swapChainSize = swapChain.Size();
 
 		// Ensure depth buffer exists and matches swapchain size
-		CreateDepthBuffer(surfaceData, {swapChainSize.width, swapChainSize.height});
+		CreateDepthBuffer(surfaceData.depthBuffer, {swapChainSize.width, swapChainSize.height});
 
 		// Create framebuffers for each swapchain image with color + depth attachments
 		for (std::size_t i = 0; i < imageViews.size(); ++i) {
@@ -1677,6 +1941,34 @@ std::uint64_t VulkanRasterBackend<SchedulerType>::InstanceHandle() const
 }
 
 template<SchedulerBackend SchedulerType>
+vk::Device VulkanRasterBackend<SchedulerType>::DeviceHandle() const
+{
+	return devices_[0].Logical();
+}
+
+template<SchedulerBackend SchedulerType>
+std::uint64_t VulkanRasterBackend<SchedulerType>::DeviceIdentity() const
+{
+	return reinterpret_cast<std::uintptr_t>(static_cast<VkDevice>(devices_[0].Logical()));
+}
+
+template<SchedulerBackend SchedulerType>
+vk::PhysicalDevice VulkanRasterBackend<SchedulerType>::PhysicalDeviceHandle() const
+{
+	return devices_[0].Physical();
+}
+
+template<SchedulerBackend SchedulerType>
+std::uint32_t VulkanRasterBackend<SchedulerType>::GraphicsQueueFamily() const
+{
+	auto family = devices_[0].HighFamilyIndex();
+	if (!family) {
+		throw std::runtime_error("No Vulkan graphics queue family");
+	}
+	return *family;
+}
+
+template<SchedulerBackend SchedulerType>
 void VulkanRasterBackend<SchedulerType>::Draw(DrawCommand& command, vk::CommandBuffer& commandBuffer)
 {
 
@@ -1734,17 +2026,17 @@ vk::Format VulkanRasterBackend<SchedulerType>::ConvertFormat(Format format)
 
 // Create depth buffer for a surface
 template<SchedulerBackend SchedulerType>
-void VulkanRasterBackend<SchedulerType>::CreateDepthBuffer(SurfaceData<SchedulerType>& surfaceData, peri::math::Vec2<std::uint32_t> size)
+void VulkanRasterBackend<SchedulerType>::CreateDepthBuffer(DepthBuffer& depth, peri::math::Vec2<std::uint32_t> size)
 {
 	// Don't recreate if size matches
-	if (surfaceData.depthBuffer.IsValid() && 
-	    surfaceData.depthBuffer.size.x == size.x && 
-	    surfaceData.depthBuffer.size.y == size.y) {
+	if (depth.IsValid() &&
+	    depth.size.x == size.x &&
+	    depth.size.y == size.y) {
 		return;
 	}
 	
 	// Destroy existing depth buffer if any
-	DestroyDepthBuffer(surfaceData);
+	DestroyDepthBuffer(depth);
 	
 	auto& device = devices_[0];
 	auto& allocator = device.Allocator();
@@ -1769,17 +2061,17 @@ void VulkanRasterBackend<SchedulerType>::CreateDepthBuffer(SurfaceData<Scheduler
 	
 	auto imageResult = allocator.CreateImage(imageInfo, allocInfo);
 	if (!imageResult.has_value()) {
-		return;  // Failed to create image
+		throw std::runtime_error("Failed to allocate Vulkan depth image");
 	}
 	
-	surfaceData.depthBuffer.image = imageResult.value().image;
-	surfaceData.depthBuffer.allocation = imageResult.value().allocation;
-	surfaceData.depthBuffer.format = vk::Format::eD32Sfloat;
-	surfaceData.depthBuffer.size = size;
+	depth.image = imageResult.value().image;
+	depth.allocation = imageResult.value().allocation;
+	depth.format = vk::Format::eD32Sfloat;
+	depth.size = size;
 	
 	// Create depth image view
 	vk::ImageViewCreateInfo viewInfo;
-	viewInfo.image = surfaceData.depthBuffer.image;
+	viewInfo.image = depth.image;
 	viewInfo.viewType = vk::ImageViewType::e2D;
 	viewInfo.format = vk::Format::eD32Sfloat;
 	viewInfo.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eDepth;
@@ -1788,14 +2080,14 @@ void VulkanRasterBackend<SchedulerType>::CreateDepthBuffer(SurfaceData<Scheduler
 	viewInfo.subresourceRange.baseArrayLayer = 0;
 	viewInfo.subresourceRange.layerCount = 1;
 	
-	surfaceData.depthBuffer.view = device.Logical().createImageView(viewInfo);
+	depth.view = device.Logical().createImageView(viewInfo);
 }
 
 // Destroy depth buffer resources
 template<SchedulerBackend SchedulerType>
-void VulkanRasterBackend<SchedulerType>::DestroyDepthBuffer(SurfaceData<SchedulerType>& surfaceData)
+void VulkanRasterBackend<SchedulerType>::DestroyDepthBuffer(DepthBuffer& depth)
 {
-	if (!surfaceData.depthBuffer.IsValid()) {
+	if (!depth.image && !depth.view) {
 		return;
 	}
 	
@@ -1803,17 +2095,17 @@ void VulkanRasterBackend<SchedulerType>::DestroyDepthBuffer(SurfaceData<Schedule
 	auto& allocator = device.Allocator();
 	
 	// Destroy image view
-	if (surfaceData.depthBuffer.view) {
-		device.Logical().destroyImageView(surfaceData.depthBuffer.view);
-		surfaceData.depthBuffer.view = nullptr;
+	if (depth.view) {
+		device.Logical().destroyImageView(depth.view);
+		depth.view = nullptr;
 	}
 	
 	// Destroy image and free memory
-	if (surfaceData.depthBuffer.image) {
-		allocator.DestroyImage(surfaceData.depthBuffer.image, surfaceData.depthBuffer.allocation);
-		surfaceData.depthBuffer.image = nullptr;
-		surfaceData.depthBuffer.allocation = nullptr;
+	if (depth.image) {
+		allocator.DestroyImage(depth.image, depth.allocation);
+		depth.image = nullptr;
+		depth.allocation = nullptr;
 	}
 	
-	surfaceData.depthBuffer.size = {0, 0};
+	depth.size = {0, 0};
 }
